@@ -14,6 +14,9 @@ export type Offer = {
   openingUsedMinor: number | null
   remainingMinor: number | null
   capId?: string | null
+  sharedCap?: boolean
+  capStartDate?: string | null
+  capEndDate?: string | null
 }
 export type Card = { id: string; name: string; offers: Offer[] }
 export type Option = {
@@ -63,6 +66,8 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
 
 export const send = <T>(path: string, body: unknown, method = 'POST') =>
   request<T>(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
+export const remove = (path: string) => request<{ id: string }>(path, { method: 'DELETE' })
 
 export function dateIso(date = new Date()): string {
   const year = date.getFullYear()

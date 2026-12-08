@@ -77,6 +77,7 @@ main {
 }
 .button.secondary { color: var(--brand); border-color: var(--border); background: var(--paper); }
 .button.success { background: var(--green); border-color: var(--green); }
+.button.danger { background: var(--error); border-color: var(--error); }
 .button:disabled { background: #e5d6d9; color: var(--muted); border-color: #e5d6d9; cursor: default; }
 .back, .text-button {
   display: inline-flex;
@@ -95,6 +96,25 @@ main {
 .back { margin-bottom: 12px; }
 .back svg, .dock svg { color: var(--ink); }
 .centered { margin: 0 auto; justify-content: center; }
+.destructive-action { color: var(--error); }
+.card-manage { display: flex; flex-wrap: wrap; column-gap: 16px; margin-bottom: 8px; }
+.offer-entry b { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.decision-dialog {
+  width: min(390px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 21px;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: 22px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.decision-dialog::backdrop { background: #301f2499; }
+.decision-backdrop { position: fixed; inset: 0; z-index: 20; background: #301f2499; }
+.decision-fallback { display: block; position: fixed; top: 50%; left: 50%; z-index: 21; margin: 0; transform: translate(-50%, -50%); }
+.decision-actions { display: grid; gap: 8px; }
+.decision-actions .button { font-size: .9rem; }
 .dock {
   background: var(--paper);
   border: 1px solid var(--rule);
@@ -304,7 +324,7 @@ main {
 .check-label { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-bottom: 10px; font-size: .86rem; }
 .check-label input { width: 20px; height: 20px; accent-color: var(--brand); }
 .card-title { overflow-wrap: anywhere; }
-.card-item .row small { white-space: pre-line; }
+.card-item .choice small { white-space: pre-line; }
 .past-offers summary { padding-block: 14px; cursor: pointer; color: var(--muted); font-size: .86rem; }
 .history-group { margin: 8px 0 14px; }
 .history-group h2 { margin: 7px 0; }

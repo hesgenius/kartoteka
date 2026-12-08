@@ -6,7 +6,7 @@ import { categoryNames } from './categories'
 import { Back, Button, Choice, Icon, Message, Row } from './ui'
 
 export type Draft = { amount: string; date: string; merchant: Selection | null }
-export type Payment = Draft & { id: string; cardId: string; editing: boolean }
+export type Payment = Draft & { id: string; cardId: string; editing: boolean; originalCard?: Pick<Card, 'id' | 'name'> }
 
 function amountInput(value: string, change: (amount: string) => void) {
   if (!/^\d*(?:[.,]\d{0,2})?$/.test(value)) return
@@ -120,6 +120,8 @@ export function Pay({ draft, change, cards, busy, issue, result, openPicker, onB
   }
   const sheet = !draft.editing
   const valid = !!draft.merchant && !!draft.cardId && !!draft.date && (minor(draft.amount) ?? 0) > 0
+  const originalCard = draft.originalCard
+  const archivedCard = originalCard && !cards.some(card => card.id === originalCard.id) ? originalCard : undefined
   return <section className={'page ' + (sheet ? 'overlay' : '')}>
     {sheet ? <div className="overlay-context" aria-hidden="true">
       <h2>Чем платить</h2>
@@ -136,6 +138,7 @@ export function Pay({ draft, change, cards, busy, issue, result, openPicker, onB
         <label className="field">Карта оплаты
           <select value={draft.cardId} onChange={event => change({ ...draft, cardId: event.target.value })} required>
             <option value="" disabled>Выбрать</option>
+            {archivedCard && <option value={archivedCard.id}>{archivedCard.name} (удалена)</option>}
             {cards.map(card => <option value={card.id} key={card.id}>{card.name}</option>)}
           </select>
         </label>

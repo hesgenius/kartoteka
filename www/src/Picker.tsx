@@ -8,8 +8,9 @@ type FindState<T> = { state: 'idle' | 'loading' | 'ready' | 'error'; items: T[] 
 type Candidate = { merchantId: string; branchId?: string; name: string; address?: string }
 const empty = { state: 'idle', items: [] } as const
 
-export default function Picker({ date, amountMinor, cardId, query, onQuery, onBack, onPick, force, context }: {
-  date: string; amountMinor?: number; cardId?: string; query: string; onQuery: (value: string) => void; onBack: () => void
+export default function Picker({ date, amountMinor, cardId, purchaseId, query, onQuery, onBack, onPick, force, context }: {
+  date: string; amountMinor?: number; cardId?: string; purchaseId?: string
+  query: string; onQuery: (value: string) => void; onBack: () => void
   onPick: (selection: Selection) => void; force?: Resolution; context: string
 }) {
   const [results, setResults] = useState<FindState<Merchant>>({ ...empty, items: [] })
@@ -54,7 +55,7 @@ export default function Picker({ date, amountMinor, cardId, query, onQuery, onBa
     setResolution('loading')
     try {
       const match = await send<Resolution>('/resolve', {
-        merchantId: location.merchantId, branchId: location.branchId, date, cardId, amountMinor,
+        merchantId: location.merchantId, branchId: location.branchId, date, cardId, amountMinor, purchaseId,
       })
       if (sequence.current !== version) return
       if (match.status === 'resolved') {

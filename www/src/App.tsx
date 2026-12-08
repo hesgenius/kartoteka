@@ -8,7 +8,7 @@ import Picker from './Picker'
 import { Button, Icon, Message } from './ui'
 
 type Top = 'check' | 'cards' | 'history'
-type Screen = Top | 'picker' | 'results' | 'pay' | 'saved' | 'addCard' | 'card' | 'offer'
+type Screen = Top | 'picker' | 'results' | 'pay' | 'saved' | 'addCard' | 'editCard' | 'card' | 'offer'
 const tabs = [
   { id: 'check', label: 'Проверка' },
   { id: 'cards', label: 'Карты' },
@@ -36,6 +36,7 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [selectedCardId, setSelectedCardId] = useState<string>()
   const [previousOffer, setPreviousOffer] = useState<Offer>()
+  const [editingOffer, setEditingOffer] = useState<Offer>()
   const [cards, setCards] = useState<Card[]>([])
   const [history, setHistory] = useState<Purchase[]>([])
   const [busy, setBusy] = useState(false)
@@ -45,7 +46,7 @@ export default function App() {
   const [historyState, setHistoryState] = useState<'loading' | 'ready' | 'error'>('loading')
   const operation = useRef(0)
   const root = useRef<HTMLElement>(null)
-  const viewingCards = screen === 'cards' || screen === 'card' || screen === 'addCard' || screen === 'offer'
+  const viewingCards = screen === 'cards' || screen === 'card' || screen === 'addCard' || screen === 'editCard' || screen === 'offer'
   const selectedCard = cards.find(card => card.id === selectedCardId)
 
   useEffect(() => {
@@ -124,6 +125,7 @@ export default function App() {
       id: purchase.id, amount: inputMoney(purchase.amountMinor), date: purchase.date, cardId: purchase.cardId,
       merchant: { merchantId: purchase.merchantId, branchId: purchase.branchId, name: purchase.merchantName,
         address: purchase.address }, editing: true,
+      originalCard: { id: purchase.cardId, name: purchase.cardName },
     })
     setTab('history')
     navigate('pay')
@@ -170,8 +172,18 @@ export default function App() {
   }
 
   function saveTerms(offer: Offer) {
+    setCards(previous => previous.map(card => {
+      if (card.id !== selectedCardId) return card
+      return { ...card, offers: card.offers.some(item => item.id === offer.id)
+        ? card.offers.map(item => item.id === offer.id ? offer : item) : [...card.offers, offer] }
+    }))
+    setRetry(value => value + 1)
+    navigate('card')
+  }
+
+  function deleteTerms(id: string) {
     setCards(previous => previous.map(card => card.id === selectedCardId
-      ? { ...card, offers: [...card.offers, offer] } : card))
+      ? { ...card, offers: card.offers.filter(offer => offer.id !== id) } : card))
     setRetry(value => value + 1)
     navigate('card')
   }
@@ -197,6 +209,7 @@ export default function App() {
       {screen === 'picker' && <Picker date={searchDraft.date || dateIso()} amountMinor={minor(searchDraft.amount) ?? undefined}
         query={query} onQuery={setQuery}
         cardId={pickerTarget === 'pay' ? payment?.cardId || undefined : undefined} onPick={recordSelection}
+        purchaseId={pickerTarget === 'pay' && payment?.editing ? payment.id : undefined}
         force={forcedChoice} onBack={() => navigate(pickerTarget)}
         context={[minor(searchDraft.amount) ? money(minor(searchDraft.amount)) : '', dateLabel(searchDraft.date)]
           .filter(Boolean).join(' · ')}/>}
@@ -219,10 +232,24 @@ export default function App() {
         setCards(previous => [...previous, card])
         openCard(card)
       }}/>}
+      {screen === 'editCard' && selectedCard && <CardForm card={selectedCard} onBack={() => navigate('card')}
+        onSave={savedCard => {
+          setCards(previous => previous.map(card => card.id === savedCard.id ? { ...card, name: savedCard.name } : card))
+          setRetry(value => value + 1)
+          navigate('card')
+        }}/>}
       {screen === 'card' && selectedCard && <CardDetails card={selectedCard} today={dateIso()} onBack={() => goTo('cards')}
-        onAdd={previous => { setPreviousOffer(previous); navigate('offer') }}/>}
-      {screen === 'offer' && selectedCard && <OfferForm card={selectedCard} previous={previousOffer}
-        onBack={() => navigate('card')} onSave={saveTerms}/>}
+        onAdd={previous => { setPreviousOffer(previous); setEditingOffer(undefined); navigate('offer') }}
+        onEdit={() => navigate('editCard')}
+        onEditOffer={offer => { setPreviousOffer(undefined); setEditingOffer(offer); navigate('offer') }}
+        onDelete={id => {
+          setCards(previous => previous.filter(card => card.id !== id))
+          setSelectedCardId(undefined)
+          setRetry(value => value + 1)
+          goTo('cards')
+        }}/>}
+      {screen === 'offer' && selectedCard && <OfferForm card={selectedCard} previous={previousOffer} editing={editingOffer}
+        onBack={() => navigate('card')} onSave={saveTerms} onDelete={deleteTerms}/>}
       {screen === 'history' && <>
         {historyState === 'loading' && <p role="status" className="subtle">Загружаем историю…</p>}
         {historyState === 'error' && <div>
