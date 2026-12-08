@@ -52,12 +52,12 @@ function purchaseDate(date) {
   return date;
 }
 
-function getSelection(cashback, { merchantId, branchId, date, cardId }) {
+function getSelection(cashback, { merchantId, branchId, date, cardId, amountMinor }) {
   purchaseDate(date);
   const selection = getMerchantSelection(merchantId, branchId ?? null);
   if (!selection) throw error(404, 'Магазин или точка не найдены');
   const { codes, hasBranches, ...merchant } = selection;
-  if (codes.length === 1 || (codes.length > 1 && cashback.equivalentCodes({ date, codes, cardId }))) {
+  if (codes.length === 1 || (codes.length > 1 && cashback.equivalentCodes({ date, codes, cardId, amountMinor }))) {
     return { status: 'resolved', merchant, codes };
   }
   const status = !merchant.branchId && hasBranches ? 'branch_required' : 'unknown';
@@ -90,7 +90,7 @@ async function handleApi(request, url, cashback) {
       const { amountMinor, date, merchantId, branchId, cardId } = await readJson(request);
       if (path === '/api/compare') checkAmount(amountMinor);
       const { status, merchant, codes } = getSelection(cashback, {
-        date, merchantId, branchId, cardId: path === '/api/resolve' ? cardId : undefined,
+        date, merchantId, branchId, amountMinor, cardId: path === '/api/resolve' ? cardId : undefined,
       });
       if (path === '/api/resolve' || status !== 'resolved') return { status, merchant };
       return { status, merchant, ...cashback.compare({ amountMinor, date, codes }) };
@@ -101,7 +101,7 @@ async function handleApi(request, url, cashback) {
   if ((method === 'POST' && path === '/api/purchases') || edit) {
     const { id, amountMinor, date, merchantId, branchId, cardId } = await readJson(request);
     checkAmount(amountMinor);
-    const { status, merchant, codes } = getSelection(cashback, { date, merchantId, branchId, cardId });
+    const { status, merchant, codes } = getSelection(cashback, { date, merchantId, branchId, cardId, amountMinor });
     if (status !== 'resolved') return { status, merchant };
     const merchantName = merchant.address ? `${merchant.name} · ${merchant.address}` : merchant.name;
     const purchase = cashback.savePurchase({

@@ -12,6 +12,7 @@ const merchants = [
     ],
   },
   { id: 'bakery', name: 'Хлебная', kind: 'store', address: 'ул. Полевая, 4', codes: ['5462'] },
+  { id: 'corner-cafe', name: 'Кафе Уголок', kind: 'store', codes: ['5812'] },
   {
     id: 'family',
     name: 'Семейный',

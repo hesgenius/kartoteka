@@ -82,8 +82,12 @@ test('checkout, logging, editing, offer rollover and restart through the API', a
   assert.deepEqual(new Set((await request('/compare', next)).incompleteCardIds), new Set([a.id, b.id]));
   await request('/offers', {
     ...period, startDate: '2027-01-01', endDate: '2027-01-31', cardId: a.id, rateBps: 500,
-    capMinor: 3000, openingUsedMinor: 0,
+    capMinor: 3000, openingUsedMinor: 0, minimumPurchaseMinor: 50000,
   });
+  const belowMinimum = { ...next, merchantId: 'city-market', amountMinor: 49999 };
+  assert.equal((await request('/resolve', belowMinimum)).status, 'resolved');
+  assert.deepEqual((await request('/compare', belowMinimum)).options, []);
+  assert.equal((await request('/compare', { ...belowMinimum, amountMinor: 50000 })).status, 'branch_required');
   assert.equal((await request('/compare', next)).options[0].cashbackMinor, 2500);
 
   await stop();

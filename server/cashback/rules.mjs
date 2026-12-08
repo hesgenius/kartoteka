@@ -2,10 +2,14 @@ export function activeOn(offer, date) {
   return offer.startDate <= date && date <= offer.endDate;
 }
 
-export function equivalentOffers(offers, { date, codes, cardId }) {
+function meetsMinimum(offer, amountMinor = Infinity) {
+  return amountMinor >= offer.minimumPurchaseMinor;
+}
+
+export function equivalentOffers(offers, { date, codes, cardId, amountMinor }) {
   if (codes.length === 1) return true;
   const relevant = offers.filter((offer) =>
-    activeOn(offer, date) && (cardId === undefined || cardId === offer.cardId),
+    activeOn(offer, date) && meetsMinimum(offer, amountMinor) && (cardId === undefined || cardId === offer.cardId),
   );
   return relevant.every(({ mccs }) =>
     codes.every((code) => mccs.includes(code) === mccs.includes(codes[0])),
@@ -61,7 +65,7 @@ export function replay(purchases, offersByCard, caps, throughDate = '9999-12-31'
 
     const active = (offersByCard.get(purchase.cardId) ?? []).filter((offer) => activeOn(offer, purchase.date));
     const evaluations = purchase.codes.map((code) => evaluateOffers(
-      active.filter((offer) => offer.mccs.includes(code)),
+      active.filter((offer) => offer.mccs.includes(code) && meetsMinimum(offer, purchase.amountMinor)),
       purchase.amountMinor,
       caps,
       usage,
@@ -97,7 +101,7 @@ export function rankCards({ cards, offersByCard, caps }, { amountMinor, date, co
       continue;
     }
 
-    const eligible = active.filter((offer) => offer.mccs.includes(code));
+    const eligible = active.filter((offer) => offer.mccs.includes(code) && meetsMinimum(offer, amountMinor));
     if (eligible.length === 0) continue;
 
     const { cashbackMinor, upper, option } = evaluateOffers(eligible, amountMinor, caps, usage);

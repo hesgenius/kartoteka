@@ -28,7 +28,8 @@ const schema = `
     rate_bps INTEGER NOT NULL,
     mccs TEXT NOT NULL,
     start_date TEXT NOT NULL,
-    end_date TEXT NOT NULL
+    end_date TEXT NOT NULL,
+    minimum_purchase_minor INTEGER NOT NULL DEFAULT 0 CHECK (minimum_purchase_minor >= 0)
   ) STRICT;
 
   CREATE TABLE IF NOT EXISTS cashback_purchases (
@@ -122,6 +123,13 @@ export function createCashbackService(databasePath) {
   const db = new DatabaseSync(databasePath);
   try {
     db.exec(schema);
+    db.exec('BEGIN IMMEDIATE');
+    const columns = db.prepare('PRAGMA table_info(cashback_offers)').all();
+    if (!columns.some(({ name }) => name === 'minimum_purchase_minor')) {
+      db.exec(`ALTER TABLE cashback_offers ADD COLUMN minimum_purchase_minor
+        INTEGER NOT NULL DEFAULT 0 CHECK (minimum_purchase_minor >= 0)`);
+    }
+    db.exec('COMMIT');
   } catch (error) {
     db.close();
     throw error;
@@ -136,7 +144,8 @@ export function createCashbackService(databasePath) {
     `),
     offers: db.prepare(`
       SELECT sequence, id, card_id AS cardId, rate_bps AS rateBps, mccs,
-             start_date AS startDate, end_date AS endDate, cap_id AS capId
+             start_date AS startDate, end_date AS endDate, cap_id AS capId,
+             minimum_purchase_minor AS minimumPurchaseMinor
       FROM cashback_offers ORDER BY sequence
     `),
     purchases: db.prepare(`
@@ -151,8 +160,8 @@ export function createCashbackService(databasePath) {
       VALUES (?, ?, ?, ?, ?, ?)
     `),
     insertOffer: db.prepare(`
-      INSERT INTO cashback_offers (id, card_id, rate_bps, mccs, start_date, end_date, cap_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO cashback_offers (id, card_id, rate_bps, mccs, start_date, end_date, cap_id, minimum_purchase_minor)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `),
     insertPurchase: db.prepare(`
       INSERT INTO cashback_purchases (amount_minor, date, card_id, merchant_id, branch_id, merchant_name, codes, id)
@@ -214,6 +223,7 @@ export function createCashbackService(databasePath) {
     if (startDate > endDate) fail('Начало периода должно быть раньше окончания или совпадать с ним.');
 
     const limitMinor = input.capMinor == null ? null : requireInteger(input.capMinor, 'Лимит');
+    const minimumPurchaseMinor = requireInteger(input.minimumPurchaseMinor ?? 0, 'Минимальная сумма покупки');
     const openingUsedMinor = input.openingUsedMinor == null
       ? null
       : requireInteger(input.openingUsedMinor, 'Уже учтено');
@@ -242,7 +252,7 @@ export function createCashbackService(databasePath) {
       }
 
       const id = randomUUID();
-      statements.insertOffer.run(id, cardId, rateBps, JSON.stringify(mccs), startDate, endDate, capId);
+      statements.insertOffer.run(id, cardId, rateBps, JSON.stringify(mccs), startDate, endDate, capId, minimumPurchaseMinor);
       const updated = state();
       const offer = updated.offers.find((entry) => entry.id === id);
       return withOfferBalance(offer, updated.caps, awards(updated, endDate).usage);
@@ -264,10 +274,11 @@ export function createCashbackService(databasePath) {
   function equivalentCodes(input) {
     const date = requireDate(input.date);
     const codes = requireCodes(input.codes);
+    const amountMinor = input.amountMinor == null ? undefined : requireInteger(input.amountMinor, 'Сумма покупки');
     return transaction(() => {
       const profile = state();
       if (input.cardId !== undefined) requireCard(profile.cards, input.cardId);
-      return equivalentOffers(profile.offers, { date, codes, cardId: input.cardId });
+      return equivalentOffers(profile.offers, { date, codes, cardId: input.cardId, amountMinor });
     });
   }
 
@@ -277,7 +288,7 @@ export function createCashbackService(databasePath) {
     const codes = requireCodes(input.codes);
     return transaction(() => {
       const profile = state();
-      if (!equivalentOffers(profile.offers, { date, codes })) fail('Уточните точку покупки.', 409);
+      if (!equivalentOffers(profile.offers, { date, codes, amountMinor })) fail('Уточните точку покупки.', 409);
       const { usage } = awards(profile, date);
       return rankCards(profile, { amountMinor, date, code: codes[0] }, usage);
     });

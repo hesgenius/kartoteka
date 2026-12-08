@@ -6,6 +6,7 @@ export type Selection = { merchantId: string; branchId?: string | null; name: st
 export type Offer = {
   id: string
   rateBps: number
+  minimumPurchaseMinor: number
   mccs: string[]
   startDate: string
   endDate: string
@@ -33,6 +34,7 @@ export type Purchase = {
   branchId?: string | null
   merchantName: string
   address?: string
+  codes: string[]
   cashbackMinor: number | null
 }
 export type Resolution = {
@@ -79,7 +81,7 @@ export function minor(value: string): number | null {
 
 const rubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', minimumFractionDigits: 0 })
 export const money = (value: number | null) => value === null ? 'Неизвестно' : rubles.format(value / 100)
-export const inputMoney = (value: number | null) => value === null ? '' : String(value / 100)
+export const inputMoney = (value: number | null) => value === null ? '' : String(value / 100).replace('.', ',')
 export const dateLabel = (value: string) => value
   ? new Intl.DateTimeFormat('ru-RU', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(value + 'T00:00:00Z'))
   : ''

@@ -153,6 +153,7 @@ main {
   font-weight: 750;
 }
 .amount-label { margin-top: 13px; font-size: .88rem; font-weight: 750; color: var(--muted); }
+.amount-hint { margin: 4px 0 0; font-size: .78rem; color: var(--muted); }
 .amount-field {
   display: flex;
   align-items: baseline;
@@ -302,8 +303,9 @@ main {
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 9px; }
 .check-label { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-bottom: 10px; font-size: .86rem; }
 .check-label input { width: 20px; height: 20px; accent-color: var(--brand); }
-.card-item h2 { margin: 2px 0 5px; }
-.chip { margin: 5px 0 0; color: var(--warn); font-size: .78rem; font-weight: 750; }
+.card-title { overflow-wrap: anywhere; }
+.card-item .row small { white-space: pre-line; }
+.past-offers summary { padding-block: 14px; cursor: pointer; color: var(--muted); font-size: .86rem; }
 .history-group { margin: 8px 0 14px; }
 .history-group h2 { margin: 7px 0; }
 .history-group .choice-action { color: var(--ink); font-size: .95rem; }

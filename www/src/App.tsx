@@ -1,14 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { dateIso, dateLabel, inputMoney, minor, money, request, send } from './api'
 import type { Card, Comparison, Offer, Purchase, Resolution, Selection } from './api'
-import { CardForm, Cards, OfferForm } from './Cards'
+import { CardDetails, CardForm, Cards, OfferForm } from './Cards'
 import { Check, History, Pay, Results, Saved } from './Checkout'
 import type { Draft, Payment } from './Checkout'
 import Picker from './Picker'
 import { Button, Icon, Message } from './ui'
 
 type Top = 'check' | 'cards' | 'history'
-type Screen = Top | 'picker' | 'results' | 'pay' | 'saved' | 'addCard' | 'offer'
+type Screen = Top | 'picker' | 'results' | 'pay' | 'saved' | 'addCard' | 'card' | 'offer'
 const tabs = [
   { id: 'check', label: 'Проверка' },
   { id: 'cards', label: 'Карты' },
@@ -34,7 +34,8 @@ export default function App() {
   const [pickerTarget, setPickerTarget] = useState<'check' | 'pay'>('check')
   const [forcedChoice, setForcedChoice] = useState<Resolution | undefined>()
   const [query, setQuery] = useState('')
-  const [terms, setTerms] = useState<{ card: Card; previous?: Offer } | null>(null)
+  const [selectedCardId, setSelectedCardId] = useState<string>()
+  const [previousOffer, setPreviousOffer] = useState<Offer>()
   const [cards, setCards] = useState<Card[]>([])
   const [history, setHistory] = useState<Purchase[]>([])
   const [busy, setBusy] = useState(false)
@@ -44,6 +45,8 @@ export default function App() {
   const [historyState, setHistoryState] = useState<'loading' | 'ready' | 'error'>('loading')
   const operation = useRef(0)
   const root = useRef<HTMLElement>(null)
+  const viewingCards = screen === 'cards' || screen === 'card' || screen === 'addCard' || screen === 'offer'
+  const selectedCard = cards.find(card => card.id === selectedCardId)
 
   useEffect(() => {
     root.current?.querySelector<HTMLElement>('h1')?.focus({ preventScroll: true })
@@ -53,12 +56,12 @@ export default function App() {
   useEffect(() => {
     const controller = new AbortController()
     setCardsState('loading')
-    request<Card[]>('/cards?date=' + encodeURIComponent(screen === 'cards' ? dateIso() : draft.date || dateIso()),
+    request<Card[]>('/cards?date=' + encodeURIComponent(viewingCards ? dateIso() : draft.date || dateIso()),
       { signal: controller.signal })
       .then(items => { if (!controller.signal.aborted) { setCards(items); setCardsState('ready') } })
       .catch(() => { if (!controller.signal.aborted) setCardsState('error') })
     return () => controller.abort()
-  }, [draft.date, retry, screen === 'cards'])
+  }, [draft.date, retry, viewingCards])
 
   useEffect(() => {
     if (screen !== 'history') return
@@ -147,6 +150,10 @@ export default function App() {
       }
       if (!response.purchase) throw new Error('В ответе сервера нет данных о покупке.')
       setSaved(response.purchase)
+      if (!payment.editing) {
+        setDraft(fresh())
+        setQuery('')
+      }
       setRetry(value => value + 1)
       if (payment.editing) setResult(null)
       navigate('saved')
@@ -157,9 +164,16 @@ export default function App() {
     }
   }
 
-  function saveTerms() {
+  function openCard(card: Card) {
+    setSelectedCardId(card.id)
+    navigate('card')
+  }
+
+  function saveTerms(offer: Offer) {
+    setCards(previous => previous.map(card => card.id === selectedCardId
+      ? { ...card, offers: [...card.offers, offer] } : card))
     setRetry(value => value + 1)
-    goTo('cards')
+    navigate('card')
   }
 
   function recordSelection(merchant: Selection) {
@@ -180,7 +194,8 @@ export default function App() {
     {(top || overlay) && <header className="brand">Картотека</header>}
     <main ref={root}>
       {screen === 'check' && <Check draft={draft} onChange={setDraft} onFind={() => picker('check')} onCompare={compare}/>}
-      {screen === 'picker' && <Picker date={searchDraft.date || dateIso()} query={query} onQuery={setQuery}
+      {screen === 'picker' && <Picker date={searchDraft.date || dateIso()} amountMinor={minor(searchDraft.amount) ?? undefined}
+        query={query} onQuery={setQuery}
         cardId={pickerTarget === 'pay' ? payment?.cardId || undefined : undefined} onPick={recordSelection}
         force={forcedChoice} onBack={() => navigate(pickerTarget)}
         context={[minor(searchDraft.amount) ? money(minor(searchDraft.amount)) : '', dateLabel(searchDraft.date)]
@@ -198,16 +213,16 @@ export default function App() {
           <Button variant="secondary" onClick={() => setRetry(value => value + 1)}>Повторить загрузку</Button>
         </div>}
         {cardsState === 'loading' && <p role="status" className="subtle">Загружаем карты…</p>}
-        {cardsState === 'ready' && <Cards items={cards} today={dateIso()} onAdd={() => navigate('addCard')}
-          onTerms={(card, previous) => { setTerms({ card, previous }); navigate('offer') }}/>}
+        {cardsState === 'ready' && <Cards items={cards} onAdd={() => navigate('addCard')} onOpen={openCard}/>}
       </>}
       {screen === 'addCard' && <CardForm onBack={() => goTo('cards')} onSave={card => {
         setCards(previous => [...previous, card])
-        setTerms({ card })
-        navigate('offer')
+        openCard(card)
       }}/>}
-      {screen === 'offer' && terms && <OfferForm card={terms.card} previous={terms.previous}
-        onBack={() => goTo('cards')} onSave={saveTerms}/>}
+      {screen === 'card' && selectedCard && <CardDetails card={selectedCard} today={dateIso()} onBack={() => goTo('cards')}
+        onAdd={previous => { setPreviousOffer(previous); navigate('offer') }}/>}
+      {screen === 'offer' && selectedCard && <OfferForm card={selectedCard} previous={previousOffer}
+        onBack={() => navigate('card')} onSave={saveTerms}/>}
       {screen === 'history' && <>
         {historyState === 'loading' && <p role="status" className="subtle">Загружаем историю…</p>}
         {historyState === 'error' && <div>

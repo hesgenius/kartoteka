@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createCashbackService } from '../server/cashback/service.mjs';
 
 const january = '2026-01-15';
@@ -30,6 +31,52 @@ function purchase(card, id = 'receipt', overrides = {}) {
     merchantName: 'Маркет', ...overrides,
   };
 }
+
+test('applies the minimum purchase including the boundary and recalculates edits', (t) => {
+  const service = withService(t);
+  const card = service.createCard({ name: 'Карта с порогом' });
+  const category = offer(service, card, { minimumPurchaseMinor: 10_050, capMinor: 1_000, openingUsedMinor: 0 });
+  assert.equal(category.minimumPurchaseMinor, 10_050);
+  assert.throws(() => offer(service, card, { minimumPurchaseMinor: -1 }), { statusCode: 400 });
+  assert.throws(() => offer(service, card, { minimumPurchaseMinor: 1.5 }), { statusCode: 400 });
+
+  assert.deepEqual(service.compare(quote(10_049)).options, []);
+  assert.equal(service.compare(quote(10_050)).options[0].cashbackMinor, 503);
+  assert.equal(service.equivalentCodes({ ...quote(10_049, january, ['5411', '5499']), cardId: card.id }), true);
+  assert.equal(service.equivalentCodes({ ...quote(10_050, january, ['5411', '5499']), cardId: card.id }), false);
+
+  const receipt = purchase(card, 'with-minimum', { amountMinor: 10_050 });
+  assert.equal(service.savePurchase(receipt).cashbackMinor, 503);
+  assert.equal(service.listCards(january)[0].offers[0].remainingMinor, 497);
+  assert.equal(service.savePurchase({ ...receipt, amountMinor: 10_049, edit: true }).cashbackMinor, 0);
+  assert.equal(service.listCards(january)[0].offers[0].remainingMinor, 1000);
+});
+
+test('opens a pre-threshold database and defaults both existing and new categories to zero', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'kartoteka-legacy-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const database = join(directory, 'legacy.sqlite');
+  const initial = createCashbackService(database);
+  const card = initial.createCard({ name: 'Существующая карта' });
+  const category = offer(initial, card);
+  const receipt = initial.savePurchase(purchase(card));
+  initial.close();
+
+  const legacy = new DatabaseSync(database);
+  try {
+    if (legacy.prepare('PRAGMA table_info(cashback_offers)').all().some(({ name }) => name === 'minimum_purchase_minor')) {
+      legacy.exec('ALTER TABLE cashback_offers DROP COLUMN minimum_purchase_minor');
+    }
+  } finally { legacy.close(); }
+
+  const service = createCashbackService(database);
+  try {
+    assert.equal(service.listCards(january)[0].offers[0].id, category.id);
+    assert.equal(service.listCards(january)[0].offers[0].minimumPurchaseMinor, 0);
+    assert.deepEqual(service.getPurchase(receipt.id), receipt);
+    assert.equal(offer(service, card, { mccs: ['5812'] }).minimumPurchaseMinor, 0);
+  } finally { service.close(); }
+});
 
 test('ranks actual capped award, detects ties, and distinguishes no applicable offer', (t) => {
   const service = withService(t);

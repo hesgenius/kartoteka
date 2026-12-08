@@ -2,10 +2,22 @@ import React from 'react'
 import type { FormEvent } from 'react'
 import { dateLabel, minor, money, selectedName } from './api'
 import type { Card, Comparison, Option, Purchase, Selection } from './api'
+import { categoryNames } from './categories'
 import { Back, Button, Choice, Icon, Message, Row } from './ui'
 
 export type Draft = { amount: string; date: string; merchant: Selection | null }
 export type Payment = Draft & { id: string; cardId: string; editing: boolean }
+
+function amountInput(value: string, change: (amount: string) => void) {
+  if (!/^\d*(?:[.,]\d{0,2})?$/.test(value)) return
+  change(value.replace(/^[.,]/, '0,').replace('.', ','))
+}
+
+function purchaseCategory(codes: string[]) {
+  const names = categoryNames(codes)
+  if (names.length > 1) return 'Возможные категории: ' + names.join(', ')
+  return names[0] ?? 'Категория неизвестна'
+}
 
 export function Check({ draft, onChange, onFind, onCompare }: {
   draft: Draft; onChange: (draft: Draft) => void; onFind: () => void; onCompare: () => void
@@ -16,11 +28,13 @@ export function Check({ draft, onChange, onFind, onCompare }: {
     <p className="subtle">Сравните кешбэк по своим картам.</p>
     <label className="amount-label">Сумма покупки
       <span className="amount-field">
-        <input aria-label="Сумма покупки, ₽" value={draft.amount} inputMode="decimal" placeholder="0"
-          onChange={event => onChange({ ...draft, amount: event.target.value })}/>
+        <input aria-label="Сумма покупки, ₽" aria-describedby="amount-hint"
+          value={draft.amount} inputMode="decimal" placeholder="0,00"
+          onChange={event => amountInput(event.target.value, amount => onChange({ ...draft, amount }))}/>
         <b aria-hidden="true">₽</b>
       </span>
     </label>
+    <p id="amount-hint" className="amount-hint">До двух знаков после запятой</p>
     <div className="surface divided">
       <Choice title={draft.merchant ? selectedName(draft.merchant) : 'Выбрать магазин'} detail="Магазин" onClick={onFind}/>
       <label className="date-field">Дата покупки
@@ -116,8 +130,8 @@ export function Pay({ draft, change, cards, busy, issue, result, openPicker, onB
       <p className="subtle">{draft.editing ? 'После сохранения пересчитаем связанные лимиты.' : 'Проверьте фактическую оплату.'}</p>
       <div className={sheet ? 'pair' : 'form-stack'}>
         <label className="field">Фактическая сумма, ₽
-          <input value={draft.amount} onChange={event => change({ ...draft, amount: event.target.value })}
-            inputMode="decimal" required/>
+          <input value={draft.amount} inputMode="decimal" placeholder="0,00" required
+            onChange={event => amountInput(event.target.value, amount => change({ ...draft, amount }))}/>
         </label>
         <label className="field">Карта оплаты
           <select value={draft.cardId} onChange={event => change({ ...draft, cardId: event.target.value })} required>
@@ -154,7 +168,7 @@ export function Saved({ purchase, result, onCheck, onHistory, onEdit }: {
     <div className="sheet">
       <h1 tabIndex={-1} className="success-title"><Icon name="receipt"/>Покупка записана</h1>
       <Row title={purchase.cardName} detail={purchase.merchantName} value={money(purchase.amountMinor)}/>
-      <Row title="Кешбэк" value={money(purchase.cashbackMinor)}/>
+      <Row title="Кешбэк" detail={purchaseCategory(purchase.codes)} value={money(purchase.cashbackMinor)}/>
       <div className="actions">
         <Button onClick={onCheck}>Новая проверка</Button>
         <Button variant="secondary" onClick={onHistory}>Открыть историю</Button>
@@ -174,7 +188,8 @@ export function History({ purchases, onEdit }: { purchases: Purchase[]; onEdit: 
     {[...groups].map(([day, items]) => <div key={day} className="history-group">
       <h2>{dateLabel(day)}</h2>
       {items.map(purchase => <Choice key={purchase.id} title={purchase.cardName}
-        detail={purchase.merchantName + ' · кешбэк ' + money(purchase.cashbackMinor)}
+        detail={[purchase.merchantName, purchaseCategory(purchase.codes),
+          purchase.cashbackMinor === null ? 'Кешбэк неизвестен' : 'Кешбэк ' + money(purchase.cashbackMinor)].join(' · ')}
         action={money(purchase.amountMinor)} onClick={() => onEdit(purchase)}/>)}
     </div>)}
   </section>
