@@ -48,7 +48,10 @@ export type Comparison = Resolution & {
 const base = (import.meta.env.VITE_API_BASE_URL ?? '/api').replace(/\/$/, '')
 
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(base + path, options)
+  const response = await fetch(base + path, options).catch(error => {
+    if (options.signal?.aborted) throw error
+    throw new Error('Не удалось связаться с сервером. Проверьте подключение и повторите попытку.')
+  })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
     throw new Error(typeof body?.message === 'string' ? body.message : 'Не удалось выполнить запрос. Повторите попытку.')

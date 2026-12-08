@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Картотека</string>
+    <string name="title_activity_main">Картотека</string>
+    <string name="package_name">app.kartoteka.poc</string>
+    <string name="custom_url_scheme">app.kartoteka.poc</string>
+</resources>
