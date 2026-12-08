@@ -47,7 +47,7 @@ test('checkout, logging, editing, offer rollover and restart through the API', a
   const b = await request('/cards', { name: 'Карта Б' });
   const period = { mccs: ['5411', '5499'], startDate: '2026-12-01', endDate: '2026-12-31' };
   await request('/offers', { ...period, cardId: a.id, rateBps: 500, capMinor: 10000, openingUsedMinor: 9000 });
-  await request('/offers', { ...period, cardId: b.id, rateBps: 300, capMinor: null, openingUsedMinor: null });
+  const decemberOffer = await request('/offers', { ...period, cardId: b.id, rateBps: 300, capMinor: null, openingUsedMinor: null });
 
   const search = await request(`/merchants?q=${encodeURIComponent('Лавка')}`);
   assert.equal(search[0].id, 'lavka');
@@ -94,4 +94,22 @@ test('checkout, logging, editing, offer rollover and restart through the API', a
   await start();
   assert.equal((await request('/purchases'))[0].cardId, b.id);
   assert.equal((await request('/compare', next)).options[0].cashbackMinor, 2500);
+
+  await request('/cards/' + b.id, { name: 'Переименованная' }, 'PUT');
+  assert.equal((await request('/purchases'))[0].cardName, 'Переименованная');
+  const offerPath = '/offers/' + decemberOffer.id;
+  await request(offerPath, { ...decemberOffer, rateBps: 600, historyMode: 'future' }, 'PUT');
+  assert.equal((await request('/purchases'))[0].cashbackMinor, 1200);
+  await request(offerPath, { ...decemberOffer, mccs: ['5812'], historyMode: 'recalculate' }, 'PUT');
+  assert.equal((await request('/purchases'))[0].cashbackMinor, 0);
+  await request(offerPath, null, 'DELETE');
+  assert.deepEqual((await request('/cards?date=' + checkout.date)).find(({ id }) => id === b.id).offers, []);
+
+  const januaryPayment = await request('/purchases', { ...next, cardId: a.id, id: 'keep-cashback' });
+  assert.equal(januaryPayment.purchase.cashbackMinor, 2500);
+  await request('/cards/' + a.id, null, 'DELETE');
+  await stop();
+  await start();
+  assert.deepEqual((await request('/cards?date=' + next.date)).map(({ id }) => id), [b.id]);
+  assert.equal((await request('/purchases')).find(({ id }) => id === 'keep-cashback').cashbackMinor, 2500);
 });

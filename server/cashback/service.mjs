@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { equivalentOffers, rankCards, remainingCap, replay } from './rules.mjs';
+import { activeOn, equivalentOffers, rankCards, remainingCap, replay } from './rules.mjs';
 
 const schema = `
   PRAGMA foreign_keys = ON;
@@ -42,6 +42,19 @@ const schema = `
     branch_id TEXT,
     merchant_name TEXT NOT NULL,
     codes TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS cashback_archived_cards (
+    id TEXT PRIMARY KEY NOT NULL REFERENCES cashback_cards (id)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS cashback_archived_offers (
+    id TEXT PRIMARY KEY NOT NULL REFERENCES cashback_offers (id)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS cashback_purchase_calculations (
+    purchase_id TEXT PRIMARY KEY NOT NULL REFERENCES cashback_purchases (id),
+    calculation TEXT NOT NULL
   ) STRICT;
 `;
 
@@ -97,6 +110,23 @@ function normalizePurchase(input) {
   };
 }
 
+function normalizeOffer(input) {
+  const startDate = requireDate(input.startDate);
+  const endDate = requireDate(input.endDate);
+  if (startDate > endDate) fail('Начало периода должно быть раньше окончания или совпадать с ним.');
+  return {
+    cardId: requireText(input.cardId, 'Карта'),
+    rateBps: requireInteger(input.rateBps, 'Ставка', 0, 10_000),
+    mccs: requireCodes(input.mccs),
+    startDate,
+    endDate,
+    minimumPurchaseMinor: requireInteger(input.minimumPurchaseMinor ?? 0, 'Минимальная сумма покупки'),
+    capMinor: input.capMinor == null ? null : requireInteger(input.capMinor, 'Лимит'),
+    openingUsedMinor: input.openingUsedMinor == null ? null : requireInteger(input.openingUsedMinor, 'Уже учтено'),
+    capId: input.capId == null ? null : requireText(input.capId, 'Общий лимит'),
+  };
+}
+
 function samePurchase(previous, next) {
   return previous.amountMinor === next.amountMinor &&
     previous.date === next.date &&
@@ -108,15 +138,27 @@ function samePurchase(previous, next) {
     previous.codes.every((code, index) => code === next.codes[index]);
 }
 
-function withOfferBalance(offer, caps, usage) {
+function offerView(offer, profile, usage) {
   const { sequence, ...fields } = offer;
-  const cap = caps.get(offer.capId);
+  const cap = profile.caps.get(offer.capId);
   return {
     ...fields,
     capMinor: cap?.limitMinor ?? null,
     openingUsedMinor: cap?.openingUsedMinor ?? null,
     remainingMinor: cap ? remainingCap(cap, usage).remainingMinor : null,
+    capStartDate: cap?.startDate ?? null,
+    capEndDate: cap?.endDate ?? null,
+    sharedCap: Boolean(cap && profile.offersByCard.get(offer.cardId).some((other) =>
+      other.id !== offer.id && other.capId === cap.id)),
   };
+}
+
+function historicalOffer(offer, caps) {
+  return { ...offer, historicalCap: caps.get(offer.capId) ?? null };
+}
+
+function purchaseView({ calculation, ...purchase }, ledger) {
+  return { ...purchase, cashbackMinor: ledger.get(purchase.id).cashbackMinor };
 }
 
 export function createCashbackService(databasePath) {
@@ -136,7 +178,11 @@ export function createCashbackService(databasePath) {
   }
 
   const statements = {
-    cards: db.prepare('SELECT id, name FROM cashback_cards ORDER BY rowid'),
+    cards: db.prepare(`
+      SELECT id, name FROM cashback_cards c
+      WHERE NOT EXISTS (SELECT 1 FROM cashback_archived_cards a WHERE a.id = c.id)
+      ORDER BY rowid
+    `),
     caps: db.prepare(`
       SELECT id, card_id AS cardId, start_date AS startDate, end_date AS endDate,
              limit_minor AS limitMinor, opening_used_minor AS openingUsedMinor
@@ -146,15 +192,22 @@ export function createCashbackService(databasePath) {
       SELECT sequence, id, card_id AS cardId, rate_bps AS rateBps, mccs,
              start_date AS startDate, end_date AS endDate, cap_id AS capId,
              minimum_purchase_minor AS minimumPurchaseMinor
-      FROM cashback_offers ORDER BY sequence
+      FROM cashback_offers o
+      WHERE NOT EXISTS (SELECT 1 FROM cashback_archived_offers a WHERE a.id = o.id)
+        AND NOT EXISTS (SELECT 1 FROM cashback_archived_cards a WHERE a.id = o.card_id)
+      ORDER BY sequence
     `),
     purchases: db.prepare(`
       SELECT p.id, p.amount_minor AS amountMinor, p.date, p.card_id AS cardId, c.name AS cardName,
-             p.merchant_id AS merchantId, p.branch_id AS branchId, p.merchant_name AS merchantName, p.codes
+             p.merchant_id AS merchantId, p.branch_id AS branchId, p.merchant_name AS merchantName,
+             p.codes, h.calculation
       FROM cashback_purchases p JOIN cashback_cards c ON c.id = p.card_id
+      LEFT JOIN cashback_purchase_calculations h ON h.purchase_id = p.id
       ORDER BY p.date, p.sequence
     `),
     insertCard: db.prepare('INSERT INTO cashback_cards (id, name) VALUES (?, ?)'),
+    renameCard: db.prepare('UPDATE cashback_cards SET name = ? WHERE id = ?'),
+    archiveCard: db.prepare('INSERT INTO cashback_archived_cards (id) VALUES (?)'),
     insertCap: db.prepare(`
       INSERT INTO cashback_caps (id, card_id, start_date, end_date, limit_minor, opening_used_minor)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -163,6 +216,21 @@ export function createCashbackService(databasePath) {
       INSERT INTO cashback_offers (id, card_id, rate_bps, mccs, start_date, end_date, cap_id, minimum_purchase_minor)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `),
+    updateCap: db.prepare('UPDATE cashback_caps SET limit_minor = ?, opening_used_minor = ? WHERE id = ?'),
+    updateOffer: db.prepare(`
+      UPDATE cashback_offers SET rate_bps = ?, mccs = ?, start_date = ?, end_date = ?, cap_id = ?, minimum_purchase_minor = ?
+      WHERE id = ?
+    `),
+    archiveOffer: db.prepare('INSERT INTO cashback_archived_offers (id) VALUES (?)'),
+    archiveExists: db.prepare(`
+      SELECT 'card' AS kind FROM cashback_archived_cards WHERE id = ?
+      UNION ALL SELECT 'offer' AS kind FROM cashback_archived_offers WHERE id = ?
+    `),
+    saveCalculation: db.prepare(`
+      INSERT INTO cashback_purchase_calculations (purchase_id, calculation) VALUES (?, ?)
+      ON CONFLICT (purchase_id) DO UPDATE SET calculation = excluded.calculation
+    `),
+    clearCalculation: db.prepare('DELETE FROM cashback_purchase_calculations WHERE purchase_id = ?'),
     insertPurchase: db.prepare(`
       INSERT INTO cashback_purchases (amount_minor, date, card_id, merchant_id, branch_id, merchant_name, codes, id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -192,7 +260,9 @@ export function createCashbackService(databasePath) {
     const offers = statements.offers.all().map((offer) => ({ ...offer, mccs: JSON.parse(offer.mccs) }));
     const offersByCard = new Map(cards.map((card) => [card.id, []]));
     for (const offer of offers) offersByCard.get(offer.cardId).push(offer);
-    const purchases = statements.purchases.all().map((purchase) => ({ ...purchase, codes: JSON.parse(purchase.codes) }));
+    const purchases = statements.purchases.all().map((purchase) => ({
+      ...purchase, codes: JSON.parse(purchase.codes), calculation: JSON.parse(purchase.calculation),
+    }));
     return { cards, caps, offers, offersByCard, purchases };
   }
 
@@ -201,7 +271,7 @@ export function createCashbackService(databasePath) {
   }
 
   function currentPurchase(profile, record) {
-    return { ...record, cashbackMinor: awards(profile).paid.get(record.id) };
+    return purchaseView(record, awards(profile).ledger);
   }
 
   function requireCard(cards, cardId) {
@@ -214,48 +284,121 @@ export function createCashbackService(databasePath) {
     return card;
   }
 
+  function renameCard(id, input) {
+    const name = requireText(input.name, 'Название карты', 60);
+    return transaction(() => {
+      requireCard(state().cards, id);
+      statements.renameCard.run(name, id);
+      return { id, name };
+    }, true);
+  }
+
+  function selectCap(profile, input, previous) {
+    const { cardId, startDate, endDate, capMinor, openingUsedMinor, capId: requestedCapId } = input;
+    if (requestedCapId !== null) {
+      const cap = profile.caps.get(requestedCapId);
+      const available = profile.offersByCard.get(cardId).some((offer) => offer.capId === requestedCapId);
+      if (!cap || cap.cardId !== cardId || !available || startDate < cap.startDate || endDate > cap.endDate) {
+        fail('Общий лимит должен принадлежать этой карте и охватывать весь период предложения.');
+      }
+      if ((capMinor !== null && capMinor !== cap.limitMinor) ||
+          (openingUsedMinor !== null && openingUsedMinor !== cap.openingUsedMinor)) {
+        fail('Указанные суммы отличаются от условий общего лимита.');
+      }
+      return requestedCapId;
+    }
+    if (capMinor === null) {
+      if (openingUsedMinor !== null && openingUsedMinor !== 0) fail('Учтённая сумма требует лимита.');
+      return null;
+    }
+    if (openingUsedMinor !== null && openingUsedMinor > capMinor) fail('Учтённая сумма превышает лимит.');
+
+    const originalCap = profile.caps.get(previous?.capId);
+    if (originalCap && originalCap.startDate === startDate && originalCap.endDate === endDate &&
+        !profile.offersByCard.get(cardId).some((offer) => offer.id !== previous.id && offer.capId === originalCap.id)) {
+      statements.updateCap.run(capMinor, openingUsedMinor, originalCap.id);
+      return originalCap.id;
+    }
+    const capId = randomUUID();
+    statements.insertCap.run(capId, cardId, startDate, endDate, capMinor, openingUsedMinor);
+    return capId;
+  }
+
+  function preserveCalculations(profile, cardId, replacement, previous) {
+    const { ledger } = awards(profile);
+    for (const purchase of profile.purchases) {
+      if (purchase.cardId !== cardId) continue;
+      const saved = purchase.calculation;
+      const offers = saved?.offers ?? profile.offersByCard.get(cardId).map((offer) => historicalOffer(offer, profile.caps));
+      // Recalculate the original period, keeping any previously frozen rules for other categories.
+      const recalculate = replacement && activeOn(previous, purchase.date);
+      const calculation = recalculate
+        ? { offers: [...offers.filter(({ id }) => id !== replacement.id), replacement], zeroIfNoOffers: true }
+        : { offers, zeroIfNoOffers: saved?.zeroIfNoOffers ?? false, fixed: ledger.get(purchase.id) };
+      statements.saveCalculation.run(purchase.id, JSON.stringify(calculation));
+    }
+  }
+
   function createOffer(input) {
-    const cardId = requireText(input.cardId, 'Карта');
-    const rateBps = requireInteger(input.rateBps, 'Ставка', 0, 10_000);
-    const mccs = requireCodes(input.mccs);
-    const startDate = requireDate(input.startDate);
-    const endDate = requireDate(input.endDate);
-    if (startDate > endDate) fail('Начало периода должно быть раньше окончания или совпадать с ним.');
-
-    const limitMinor = input.capMinor == null ? null : requireInteger(input.capMinor, 'Лимит');
-    const minimumPurchaseMinor = requireInteger(input.minimumPurchaseMinor ?? 0, 'Минимальная сумма покупки');
-    const openingUsedMinor = input.openingUsedMinor == null
-      ? null
-      : requireInteger(input.openingUsedMinor, 'Уже учтено');
-    const requestedCapId = input.capId == null ? null : requireText(input.capId, 'Общий лимит');
-
+    const normalized = normalizeOffer(input);
+    const { cardId, rateBps, mccs, startDate, endDate, minimumPurchaseMinor } = normalized;
     return transaction(() => {
       const profile = state();
       requireCard(profile.cards, cardId);
-
-      let capId = requestedCapId;
-      if (capId !== null) {
-        const cap = profile.caps.get(capId);
-        if (!cap || cap.cardId !== cardId || startDate < cap.startDate || endDate > cap.endDate) {
-          fail('Общий лимит должен принадлежать этой карте и охватывать весь период предложения.');
-        }
-        if ((limitMinor !== null && limitMinor !== cap.limitMinor) ||
-            (openingUsedMinor !== null && openingUsedMinor !== cap.openingUsedMinor)) {
-          fail('Указанные суммы отличаются от условий общего лимита.');
-        }
-      } else if (limitMinor !== null) {
-        if (openingUsedMinor !== null && openingUsedMinor > limitMinor) fail('Учтённая сумма превышает лимит.');
-        capId = randomUUID();
-        statements.insertCap.run(capId, cardId, startDate, endDate, limitMinor, openingUsedMinor);
-      } else if (openingUsedMinor !== null && openingUsedMinor !== 0) {
-        fail('Учтённая сумма требует лимита.');
-      }
+      const capId = selectCap(profile, normalized);
 
       const id = randomUUID();
       statements.insertOffer.run(id, cardId, rateBps, JSON.stringify(mccs), startDate, endDate, capId, minimumPurchaseMinor);
       const updated = state();
       const offer = updated.offers.find((entry) => entry.id === id);
-      return withOfferBalance(offer, updated.caps, awards(updated, endDate).usage);
+      return offerView(offer, updated, awards(updated, endDate).usage);
+    }, true);
+  }
+
+  function updateOffer(id, input) {
+    const normalized = normalizeOffer(input);
+    const { cardId, rateBps, mccs, startDate, endDate, minimumPurchaseMinor } = normalized;
+    const { historyMode } = input;
+    if (historyMode !== 'future' && historyMode !== 'recalculate') fail('Выберите, как применить изменения.');
+    return transaction(() => {
+      const profile = state();
+      const previous = profile.offers.find((offer) => offer.id === id && offer.cardId === cardId);
+      if (!previous) fail('Категория не найдена.', 404);
+      if ((input.originalStartDate !== undefined || input.originalEndDate !== undefined) &&
+        (input.originalStartDate !== previous.startDate || input.originalEndDate !== previous.endDate)) {
+        fail('Период категории изменился. Откройте редактирование заново.', 409);
+      }
+      const capId = selectCap(profile, normalized, previous);
+      statements.updateOffer.run(rateBps, JSON.stringify(mccs), startDate, endDate, capId, minimumPurchaseMinor, id);
+      const updated = state();
+      const offer = updated.offers.find((entry) => entry.id === id);
+      const replacement = historyMode === 'recalculate' ? historicalOffer(offer, updated.caps) : null;
+      preserveCalculations(profile, cardId, replacement, previous);
+      const final = state();
+      return offerView(offer, final, awards(final, endDate).usage);
+    }, true);
+  }
+
+  function deleteOffer(id) {
+    return transaction(() => {
+      if (statements.archiveExists.get(id, id)?.kind === 'offer') return { id };
+      const profile = state();
+      const offer = profile.offers.find((entry) => entry.id === id);
+      if (!offer) fail('Категория не найдена.', 404);
+      preserveCalculations(profile, offer.cardId);
+      statements.archiveOffer.run(id);
+      return { id };
+    }, true);
+  }
+
+  function deleteCard(id) {
+    return transaction(() => {
+      if (statements.archiveExists.get(id, id)?.kind === 'card') return { id };
+      const profile = state();
+      requireCard(profile.cards, id);
+      preserveCalculations(profile, id);
+      statements.archiveCard.run(id);
+      return { id };
     }, true);
   }
 
@@ -266,9 +409,18 @@ export function createCashbackService(databasePath) {
       const { usage } = awards(profile, throughDate);
       return profile.cards.map((card) => ({
         ...card,
-        offers: profile.offersByCard.get(card.id).map((offer) => withOfferBalance(offer, profile.caps, usage)),
+        offers: profile.offersByCard.get(card.id).map((offer) => offerView(offer, profile, usage)),
       }));
     });
+  }
+
+  function calculationForEdit(profile, previous, { cardId, date }) {
+    const active = profile.offersByCard.has(cardId);
+    const historical = previous?.cardId === cardId && previous.calculation;
+    if (!active && !historical) fail('Карта не найдена.', 404);
+    if (!historical || (active && previous.date !== date)) return null;
+    const { fixed, ...calculation } = historical;
+    return calculation;
   }
 
   function equivalentCodes(input) {
@@ -277,8 +429,12 @@ export function createCashbackService(databasePath) {
     const amountMinor = input.amountMinor == null ? undefined : requireInteger(input.amountMinor, 'Сумма покупки');
     return transaction(() => {
       const profile = state();
-      if (input.cardId !== undefined) requireCard(profile.cards, input.cardId);
-      return equivalentOffers(profile.offers, { date, codes, cardId: input.cardId, amountMinor });
+      const { cardId, purchaseId } = input;
+      if (cardId === undefined) return equivalentOffers(profile.offers, { date, codes, amountMinor });
+      const previous = profile.purchases.find((purchase) => purchase.id === purchaseId);
+      const calculation = calculationForEdit(profile, previous, { cardId, date });
+      const offers = calculation?.offers ?? profile.offersByCard.get(cardId);
+      return equivalentOffers(offers, { date, codes, amountMinor });
     });
   }
 
@@ -297,8 +453,8 @@ export function createCashbackService(databasePath) {
   function listPurchases() {
     return transaction(() => {
       const profile = state();
-      const { paid } = awards(profile);
-      return profile.purchases.map((purchase) => ({ ...purchase, cashbackMinor: paid.get(purchase.id) })).reverse();
+      const { ledger } = awards(profile);
+      return profile.purchases.map((purchase) => purchaseView(purchase, ledger)).reverse();
     });
   }
 
@@ -318,19 +474,25 @@ export function createCashbackService(databasePath) {
       if (previous && samePurchase(previous, purchase)) return currentPurchase(profile, previous);
       if (previous && !purchase.edit) fail('Покупка с таким идентификатором уже есть.', 409);
       if (!previous && purchase.edit) fail('Покупка не найдена.', 404);
-      requireCard(profile.cards, purchase.cardId);
-      if (!equivalentOffers(profile.offers, purchase)) fail('Уточните точку покупки.', 409);
+      const calculation = calculationForEdit(profile, previous, purchase);
+      const offers = calculation?.offers ?? profile.offersByCard.get(purchase.cardId);
+      if (!equivalentOffers(offers, purchase)) fail('Уточните точку покупки.', 409);
 
       const statement = previous ? statements.updatePurchase : statements.insertPurchase;
       statement.run(
         purchase.amountMinor, purchase.date, purchase.cardId, purchase.merchantId,
         purchase.branchId, purchase.merchantName, JSON.stringify(purchase.codes), purchase.id,
       );
+      if (calculation) statements.saveCalculation.run(purchase.id, JSON.stringify(calculation));
+      else if (previous?.calculation) statements.clearCalculation.run(purchase.id);
       const updated = state();
       const record = updated.purchases.find(({ id }) => id === purchase.id);
       return currentPurchase(updated, record);
     }, true);
   }
 
-  return { createCard, createOffer, listCards, equivalentCodes, compare, listPurchases, getPurchase, savePurchase, close: () => db.close() };
+  return {
+    createCard, renameCard, deleteCard, createOffer, updateOffer, deleteOffer, listCards,
+    equivalentCodes, compare, listPurchases, getPurchase, savePurchase, close: () => db.close(),
+  };
 }

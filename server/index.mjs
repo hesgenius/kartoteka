@@ -52,12 +52,12 @@ function purchaseDate(date) {
   return date;
 }
 
-function getSelection(cashback, { merchantId, branchId, date, cardId, amountMinor }) {
+function getSelection(cashback, { merchantId, branchId, date, cardId, amountMinor, purchaseId }) {
   purchaseDate(date);
   const selection = getMerchantSelection(merchantId, branchId ?? null);
   if (!selection) throw error(404, 'Магазин или точка не найдены');
   const { codes, hasBranches, ...merchant } = selection;
-  if (codes.length === 1 || (codes.length > 1 && cashback.equivalentCodes({ date, codes, cardId, amountMinor }))) {
+  if (codes.length === 1 || (codes.length > 1 && cashback.equivalentCodes({ date, codes, cardId, amountMinor, purchaseId }))) {
     return { status: 'resolved', merchant, codes };
   }
   const status = !merchant.branchId && hasBranches ? 'branch_required' : 'unknown';
@@ -87,25 +87,35 @@ async function handleApi(request, url, cashback) {
     if (path === '/api/cards') return cashback.createCard(await readJson(request));
     if (path === '/api/offers') return cashback.createOffer(await readJson(request));
     if (path === '/api/resolve' || path === '/api/compare') {
-      const { amountMinor, date, merchantId, branchId, cardId } = await readJson(request);
+      const { amountMinor, date, merchantId, branchId, cardId, purchaseId } = await readJson(request);
       if (path === '/api/compare') checkAmount(amountMinor);
       const { status, merchant, codes } = getSelection(cashback, {
-        date, merchantId, branchId, amountMinor, cardId: path === '/api/resolve' ? cardId : undefined,
+        date, merchantId, branchId, amountMinor, purchaseId, cardId: path === '/api/resolve' ? cardId : undefined,
       });
       if (path === '/api/resolve' || status !== 'resolved') return { status, merchant };
       return { status, merchant, ...cashback.compare({ amountMinor, date, codes }) };
     }
   }
 
+  const managed = /^\/api\/(cards|offers)\/([^/]+)$/.exec(path);
+  if (managed && (method === 'PUT' || method === 'DELETE')) {
+    const [, resource, encodedId] = managed;
+    const id = decodeURIComponent(encodedId);
+    if (method === 'DELETE') return resource === 'cards' ? cashback.deleteCard(id) : cashback.deleteOffer(id);
+    const input = await readJson(request);
+    return resource === 'cards' ? cashback.renameCard(id, input) : cashback.updateOffer(id, input);
+  }
+
   const edit = method === 'PUT' && /^\/api\/purchases\/([^/]+)$/.exec(path);
   if ((method === 'POST' && path === '/api/purchases') || edit) {
     const { id, amountMinor, date, merchantId, branchId, cardId } = await readJson(request);
     checkAmount(amountMinor);
-    const { status, merchant, codes } = getSelection(cashback, { date, merchantId, branchId, cardId, amountMinor });
+    const purchaseId = edit ? decodeURIComponent(edit[1]) : undefined;
+    const { status, merchant, codes } = getSelection(cashback, { date, merchantId, branchId, cardId, amountMinor, purchaseId });
     if (status !== 'resolved') return { status, merchant };
     const merchantName = merchant.address ? `${merchant.name} · ${merchant.address}` : merchant.name;
     const purchase = cashback.savePurchase({
-      id: edit ? decodeURIComponent(edit[1]) : id, amountMinor, date, cardId, codes, merchantId,
+      id: purchaseId ?? id, amountMinor, date, cardId, codes, merchantId,
       branchId: merchant.branchId, merchantName, edit: Boolean(edit),
     });
     return { status, merchant, purchase };
@@ -142,7 +152,7 @@ export function createKartotekaServer({ database = defaultDatabase, webRoot = de
         if (nativeOrigins.has(origin)) {
           response.setHeader('Access-Control-Allow-Origin', origin);
           response.setHeader('Vary', 'Origin');
-          response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+          response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
           response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
         }
         if (request.method === 'OPTIONS') {

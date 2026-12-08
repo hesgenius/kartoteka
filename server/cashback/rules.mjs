@@ -31,7 +31,7 @@ function optionFor(offer, amountMinor, caps, usage) {
   const uncappedMinor = roundAward(amountMinor, offer.rateBps);
   const allowance = offer.capId === null
     ? { upper: uncappedMinor, remainingMinor: null }
-    : remainingCap(caps.get(offer.capId), usage);
+    : remainingCap(offer.historicalCap ?? caps.get(offer.capId), usage);
   const upper = Math.min(uncappedMinor, allowance.upper);
   const known = offer.capId === null || allowance.remainingMinor !== null || upper === 0;
   return { offer, uncappedMinor, upper, lower: known ? upper : 0, remainingMinor: allowance.remainingMinor };
@@ -57,38 +57,50 @@ function evaluateOffers(offers, amountMinor, caps, usage) {
   return { cashbackMinor, upper, possibleCaps: new Set(possible.map(({ offer }) => offer.capId)), option };
 }
 
+function awardPurchase(purchase, offers, caps, usage) {
+  const active = offers.filter((offer) => activeOn(offer, purchase.date));
+  const evaluations = purchase.codes.map((code) => evaluateOffers(
+    active.filter((offer) => offer.mccs.includes(code) && meetsMinimum(offer, purchase.amountMinor)),
+    purchase.amountMinor,
+    caps,
+    usage,
+  ));
+  const first = evaluations[0].cashbackMinor;
+  const hasTerms = active.length > 0 || purchase.calculation?.zeroIfNoOffers;
+  const cashbackMinor = hasTerms && evaluations.every((evaluation) => evaluation.cashbackMinor === first)
+    ? first : null;
+  const possibleCaps = new Set(evaluations.flatMap((evaluation) => [...evaluation.possibleCaps]));
+  if (cashbackMinor !== null && possibleCaps.size === 1) {
+    return { cashbackMinor, capId: [...possibleCaps][0], uncertainCaps: [] };
+  }
+  // An ambiguous award can reduce the balance of any candidate cap.
+  return { cashbackMinor, capId: null, uncertainCaps: cashbackMinor === 0 ? [] : [...possibleCaps].filter(Boolean) };
+}
+
+function accountForAward(usage, award) {
+  if (award.capId !== null) {
+    usage.used.set(award.capId, (usage.used.get(award.capId) ?? 0) + award.cashbackMinor);
+  }
+  for (const capId of award.uncertainCaps) usage.uncertain.add(capId);
+}
+
 export function replay(purchases, offersByCard, caps, throughDate = '9999-12-31') {
-  const paid = new Map();
+  const ledger = new Map();
   const usage = { used: new Map(), uncertain: new Set() };
+  // Confirmed historical awards have already used the cap, even if a new entry is backdated.
+  for (const { calculation } of purchases) {
+    if (calculation?.fixed) accountForAward(usage, calculation.fixed);
+  }
   for (const purchase of purchases) {
     if (purchase.date > throughDate) break;
 
-    const active = (offersByCard.get(purchase.cardId) ?? []).filter((offer) => activeOn(offer, purchase.date));
-    const evaluations = purchase.codes.map((code) => evaluateOffers(
-      active.filter((offer) => offer.mccs.includes(code) && meetsMinimum(offer, purchase.amountMinor)),
-      purchase.amountMinor,
-      caps,
-      usage,
-    ));
-    const first = evaluations[0].cashbackMinor;
-    const cashbackMinor = active.length > 0 && evaluations.every((evaluation) => evaluation.cashbackMinor === first)
-      ? first
-      : null;
-    paid.set(purchase.id, cashbackMinor);
-    if (cashbackMinor === 0) continue;
-
-    const possibleCaps = new Set(evaluations.flatMap((evaluation) => [...evaluation.possibleCaps]));
-    if (cashbackMinor !== null && possibleCaps.size === 1) {
-      const [capId] = possibleCaps;
-      if (capId !== null) usage.used.set(capId, (usage.used.get(capId) ?? 0) + cashbackMinor);
-    } else {
-      // Earlier ambiguity can leave less available for later purchases on any candidate cap.
-      for (const capId of possibleCaps) {
-        if (capId !== null) usage.uncertain.add(capId);
-      }
-    }
+    const offers = purchase.calculation?.offers ?? offersByCard.get(purchase.cardId) ?? [];
+    const fixed = purchase.calculation?.fixed;
+    const award = fixed ?? awardPurchase(purchase, offers, caps, usage);
+    ledger.set(purchase.id, award);
+    if (!fixed) accountForAward(usage, award);
   }
-  return { paid, usage };
+  return { ledger, usage };
 }
 
 export function rankCards({ cards, offersByCard, caps }, { amountMinor, date, code }, usage) {

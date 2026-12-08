@@ -32,6 +32,63 @@ function purchase(card, id = 'receipt', overrides = {}) {
   };
 }
 
+test('renames and archives a card without rewriting the purchase ledger', (t) => {
+  const service = withService(t);
+  const card = service.createCard({ name: 'Старая' });
+  offer(service, card);
+  const receipt = purchase(card, 'archived-card');
+  assert.equal(service.savePurchase(receipt).cashbackMinor, 2500);
+  assert.equal(service.renameCard(card.id, { name: 'Новая' }).name, 'Новая');
+  assert.equal(service.getPurchase(receipt.id).cardName, 'Новая');
+  service.deleteCard(card.id);
+  assert.deepEqual(service.listCards(january), []);
+  assert.deepEqual(service.compare(quote()).options, []);
+  assert.equal(service.getPurchase(receipt.id).cashbackMinor, 2500);
+  assert.throws(() => service.savePurchase({ ...receipt, id: 'new-on-archive' }), { statusCode: 404 });
+  assert.equal(service.savePurchase({ ...receipt, edit: true, amountMinor: 40_000 }).cashbackMinor, 2000);
+});
+
+test('changes future purchases while preserving historical awards and usage of the same cap', (t) => {
+  const service = withService(t);
+  const card = service.createCard({ name: 'Категории' });
+  const first = offer(service, card, { capMinor: 4000, openingUsedMinor: 0 });
+  offer(service, card, { mccs: ['5499'], capId: first.capId });
+  const receipt = purchase(card, 'before-new-rate');
+  assert.equal(service.savePurchase(receipt).cashbackMinor, 2500);
+  const updated = service.updateOffer(first.id, { ...first, rateBps: 1000, historyMode: 'future' });
+  assert.equal(updated.id, first.id);
+  assert.equal(updated.capId, first.capId);
+  assert.equal(service.getPurchase(receipt.id).cashbackMinor, 2500);
+  assert.equal(service.compare(quote()).options[0].cashbackMinor, 1500);
+  const second = purchase(card, 'after-new-rate', { date: '2026-01-10' });
+  assert.equal(service.compare(quote(second.amountMinor, second.date)).options[0].cashbackMinor, 1500);
+  assert.equal(service.savePurchase(second).cashbackMinor, 1500);
+  service.deleteOffer(updated.id);
+  assert.equal(service.getPurchase(second.id).cashbackMinor, 1500);
+  assert.deepEqual(service.compare(quote()).options, []);
+  assert.equal(service.compare(quote(50_000, january, ['5499'])).options[0].cashbackMinor, 0);
+});
+
+test('updates previous purchases only in the original period, recording zero when no rule matches', (t) => {
+  const service = withService(t);
+  const card = service.createCard({ name: 'Два месяца' });
+  offer(service, card, { startDate: '2025-12-01', endDate: '2025-12-31' });
+  const januaryOffer = offer(service, card, { capMinor: 5000, openingUsedMinor: 0 });
+  const prior = purchase(card, 'prior', { date: '2025-12-15' });
+  const current = purchase(card, 'current');
+  assert.equal(service.savePurchase(prior).cashbackMinor, 2500);
+  assert.equal(service.savePurchase(current).cashbackMinor, 2500);
+  service.updateOffer(januaryOffer.id, { ...januaryOffer, rateBps: 600, historyMode: 'future' });
+  assert.equal(service.getPurchase(current.id).cashbackMinor, 2500);
+  const correction = { ...januaryOffer, capId: null, mccs: ['5812'], historyMode: 'recalculate',
+    startDate: '2025-12-01', originalStartDate: januaryOffer.startDate, originalEndDate: januaryOffer.endDate };
+  service.updateOffer(januaryOffer.id, correction);
+  assert.equal(service.getPurchase(prior.id).cashbackMinor, 2500);
+  assert.equal(service.getPurchase(current.id).cashbackMinor, 0);
+  assert.equal(service.listCards(january)[0].offers.find(({ id }) => id === januaryOffer.id).remainingMinor, 5000);
+  assert.throws(() => service.updateOffer(januaryOffer.id, correction), { statusCode: 409 });
+});
+
 test('applies the minimum purchase including the boundary and recalculates edits', (t) => {
   const service = withService(t);
   const card = service.createCard({ name: 'Карта с порогом' });
