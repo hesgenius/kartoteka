@@ -43,7 +43,7 @@ npm.cmd start
 - [Сверка с критериями сдачи](docs/compliance-review.md)
 - [Результат автоматической и ручной проверки](demo/test-summary.md)
 - [Скриншоты демонстрации](demo/screenshots/README.md)
-- [Пользовательские требования](design/USER-STORY.md) и [дизайн-хэндофф](design/README.md)
+- [Пользовательские требования](USER-STORY.md)
 
 Тесты в `test/` запускаются через `npm test` и покрывают каталог, расчёт и API-сценарии. Ручная приёмка Android ведётся отдельно.
 
