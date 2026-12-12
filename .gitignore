@@ -3,3 +3,9 @@ dist/
 data/
 .env.local
 *.tsbuildinfo
+DESIGN-CORRECTION.md
+EXAMPLE
+.workflow
+.codex
+.agents
+ACCEPTANCE-PLAN.md
